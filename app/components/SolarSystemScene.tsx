@@ -7,6 +7,9 @@ import { BODY_VISUAL_SCALE, DEFAULT_VISUAL_SCALE, type VisualMode, VisualScaleMa
 import { planetVisualProfile } from "@/app/components/orbital/planetVisualProfiles";
 import { navigationDistances, zoomDistance } from "@/app/components/orbital/navigation";
 import { orbitalPoints } from "@/app/components/orbital/orbitalPoints";
+import { buildGlobe, disposeObject } from "@/lib/graphics/planetLayers";
+import { photosphere } from "@/lib/graphics/photosphere";
+import { ATLAS_QUALITY_PROFILES, PLANET_VISUAL_PROFILES } from "./atlas/planetVisualProfiles";
 
 export type SceneBody = {
   name: string;
@@ -21,6 +24,8 @@ type Props = { bodies: SceneBody[]; selected: string; focusVersion: number; onSe
 type LabelMode = "selected" | "all" | "none";
 
 type BodyNode = {
+  photosphere?: ReturnType<typeof photosphere>;
+  closeup?: ReturnType<typeof buildGlobe>;
   group: THREE.Group;
   detail: THREE.Mesh<THREE.SphereGeometry, THREE.MeshStandardMaterial>;
   marker: THREE.Mesh<THREE.IcosahedronGeometry, THREE.MeshBasicMaterial>;
@@ -37,6 +42,7 @@ type OrbitNode = {
 };
 
 class CameraDirector {
+  private readonly motion = window.matchMedia("(prefers-reduced-motion: reduce)");
   private transition: { fromPosition: THREE.Vector3; fromTarget: THREE.Vector3; toPosition: THREE.Vector3; toTarget: THREE.Vector3; started: number; duration: number } | null = null;
   private solarPosition = new THREE.Vector3(20, 38, 23);
   private solarTarget = new THREE.Vector3();
@@ -59,12 +65,12 @@ class CameraDirector {
     this.transition = { fromPosition: camera.position.clone(), fromTarget: controls.target.clone(), toPosition: position.clone(), toTarget: target.clone(), started: performance.now(), duration };
   }
 
-  focus(camera: THREE.PerspectiveCamera, controls: OrbitControls, target: THREE.Vector3, radius: number) {
+  focus(camera: THREE.PerspectiveCamera, controls: OrbitControls, target: THREE.Vector3, radius: number, extent = 1) {
     const offset = camera.position.clone().sub(controls.target);
     if (offset.lengthSq() < 0.0001) offset.set(1.2, 0.72, 1.35);
     const distances = navigationDistances(radius, camera.fov, camera.aspect);
     controls.minDistance = distances.minimum;
-    offset.normalize().multiplyScalar(distances.focus);
+    offset.normalize().multiplyScalar(distances.focus * extent);
     this.move(camera, controls, target.clone().add(offset), target, 720);
   }
 
@@ -101,7 +107,7 @@ class CameraDirector {
 
   update(camera: THREE.PerspectiveCamera, controls: OrbitControls, now: number) {
     if (this.transition) {
-      const progress = THREE.MathUtils.clamp((now - this.transition.started) / this.transition.duration, 0, 1);
+      const progress = this.motion.matches ? 1 : THREE.MathUtils.clamp((now - this.transition.started) / this.transition.duration, 0, 1);
       const eased = progress * progress * (3 - 2 * progress);
       camera.position.lerpVectors(this.transition.fromPosition, this.transition.toPosition, eased);
       controls.target.lerpVectors(this.transition.fromTarget, this.transition.toTarget, eased);
@@ -119,6 +125,8 @@ class CameraDirector {
 }
 
 type SceneRuntime = {
+  keyLight: THREE.DirectionalLight;
+  selected: string;
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   renderer: THREE.WebGLRenderer;
@@ -153,6 +161,8 @@ function labelSprite(name: string): THREE.Sprite {
 }
 
 function disposeBody(node: BodyNode) {
+  if (node.photosphere) disposeObject(node.photosphere);
+  releaseCloseup(node);
   node.detail.geometry.dispose();
   node.detail.material.dispose();
   node.marker.geometry.dispose();
@@ -161,6 +171,14 @@ function disposeBody(node: BodyNode) {
   node.label.material.dispose();
   node.rings?.geometry.dispose();
   node.rings?.material.dispose();
+}
+
+function releaseCloseup(node: BodyNode) {
+  if (!node.closeup) return;
+  node.group.remove(node.closeup.layers);
+  node.closeup.release?.();
+  disposeObject(node.closeup.layers);
+  node.closeup = undefined;
 }
 
 export default function SolarSystemScene({ bodies, selected, focusVersion, onSelect }: Props) {
@@ -175,6 +193,7 @@ export default function SolarSystemScene({ bodies, selected, focusVersion, onSel
   const [showTrajectories, setShowTrajectories] = useState(true);
   const [labelMode, setLabelMode] = useState<LabelMode>("selected");
   const [mapView, setMapView] = useState(false);
+  const [compact, setCompact] = useState(false);
   const settings = useMemo<VisualScaleSettings>(() => ({ ...DEFAULT_VISUAL_SCALE, mode: visualMode, compression, focusBody: selected }), [compression, selected, visualMode]);
   const mapperKey = `${settings.mode}:${settings.compression.toFixed(3)}:${settings.focusBody}`;
 
@@ -191,6 +210,8 @@ export default function SolarSystemScene({ bodies, selected, focusVersion, onSel
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.02;
     renderer.domElement.className = "solar-system-webgl";
     host.appendChild(renderer.domElement);
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -205,10 +226,13 @@ export default function SolarSystemScene({ bodies, selected, focusVersion, onSel
     const grid = new THREE.GridHelper(84, 28, "#5b6446", "#14202b");
     (grid.material as THREE.Material).transparent = true;
     (grid.material as THREE.Material).opacity = 0.14;
-    scene.add(grid, new THREE.AmbientLight("#8bb2e9", 0.72));
-    const light = new THREE.PointLight("#ffd58a", 4.3, 95, 2);
-    light.position.set(0, 1.5, 0);
-    scene.add(light);
+    const ambient = new THREE.AmbientLight("#b8cdef", .72);
+    const keyLight = new THREE.DirectionalLight("#fff0d9", 3.8);
+    keyLight.layers.set(1);
+    ambient.layers.enable(1);
+    camera.layers.enable(1);
+    const light = new THREE.PointLight("#ffd58a", 3.2, 0, 0);
+    scene.add(grid, ambient, keyLight, light);
     const ring = new THREE.Mesh(new THREE.TorusGeometry(1, 0.042, 10, 44), new THREE.MeshBasicMaterial({ color: "#f5e6ae", transparent: true, opacity: 0.9 }));
     ring.rotation.x = Math.PI / 2;
     ring.visible = false;
@@ -217,10 +241,13 @@ export default function SolarSystemScene({ bodies, selected, focusVersion, onSel
     const pickables = new Map<string, THREE.Object3D>();
     const orbitNodes = new Map<string, OrbitNode>();
     const raycaster = new THREE.Raycaster();
+    raycaster.layers.enable(1);
     const director = new CameraDirector();
     const interruptNavigation = () => director.cancel();
     controls.addEventListener("start", interruptNavigation);
-    runtime.current = { scene, camera, renderer, controls, bodyNodes, pickables, orbitNodes, ring, raycaster, mapper: null, director, framed: false };
+    runtime.current = { scene, camera, renderer, controls, bodyNodes, pickables, orbitNodes, ring, raycaster, mapper: null, director, framed: false, keyLight, selected: "" };
+    const localEye = new THREE.Vector3();
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
     let animationFrame = 0;
     let resizeFrame = 0;
@@ -235,10 +262,49 @@ export default function SolarSystemScene({ bodies, selected, focusVersion, onSel
       const active = runtime.current;
       if (!active) return;
       active.director.update(camera, controls, now);
+      const selectedBody = active.bodyNodes.get(active.selected);
+      const inspecting = selectedBody?.group.visible && camera.position.distanceTo(selectedBody.group.position) < 12*selectedBody.radius;
+      grid.visible = !inspecting;
+      // WebGLRenderer filters lights by camera layers, not by receiving mesh.
+      // Keep the compressed-space point light out of the physically directed close-up.
+      light.visible = true;
+      active.keyLight.visible = false;
       for (const [name, node] of active.bodyNodes) {
         if (!node.group.visible) continue;
-        const close = name === "Sun" || camera.position.distanceTo(node.group.position) < Math.max(7, node.radius * 100);
-        node.detail.visible = close;
+        const distance = camera.position.distanceTo(node.group.position);
+        const close = name === "Sun" || distance < Math.max(7, node.radius * 100);
+        const focused = active.selected === name && distance < node.radius * (node.closeup ? 20 : 16);
+        const profile = focused && !node.closeup ? PLANET_VISUAL_PROFILES[name.toLowerCase()] : undefined;
+        if (focused && profile && !node.closeup) {
+          const quality = ATLAS_QUALITY_PROFILES.medium;
+          node.closeup = buildGlobe(profile, quality, new THREE.SphereGeometry(1, quality.sphereWidthSegments, quality.sphereHeightSegments), { maps: true });
+          node.closeup.layers.rotation.set(profile.axialPitch ?? 0, 0, profile.axialTilt ?? 0);
+          node.closeup.layers.traverse((part) => part.layers.set(1));
+          node.group.add(node.closeup.layers);
+        }
+        if (node.closeup) {
+          node.closeup.layers.visible = focused;
+          if (focused) {
+            localEye.subVectors(camera.position, node.group.position).divideScalar(node.radius);
+            node.closeup.layers.scale.setScalar(node.radius);
+            node.closeup.materials.update(motion.matches ? 0 : now / 1000, localEye, active.keyLight.position);
+          }
+        }
+        const detailed = Boolean(node.closeup?.layers.visible);
+        if (node.photosphere) {
+          node.photosphere.visible = distance > 1.4 * node.radius;
+          node.photosphere.material.uniforms.time.value = motion.matches ? 0 : now / 1000;
+        }
+        const trajectory = active.orbitNodes.get(name);
+        if (trajectory) trajectory.line.visible = !inspecting && !detailed;
+        node.detail.visible = close && !detailed && !node.photosphere?.visible;
+        if (node.rings) node.rings.visible = !detailed;
+        if (active.selected === name) {
+          light.visible = !detailed;
+          active.keyLight.visible = detailed && active.keyLight.intensity > 0;
+          ring.visible = distance > node.radius * 9;
+          ambient.intensity = detailed ? .11 : .72;
+        }
         node.marker.visible = !close;
         // The HUD already identifies the focused body. Fade world-space text
         // before it fills the screen or crosses the near plane on approach.
@@ -293,7 +359,7 @@ export default function SolarSystemScene({ bodies, selected, focusVersion, onSel
       pointer.y = -((event.clientY - bounds.top) / bounds.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
       const hits = raycaster.intersectObjects([...pickables.values()].filter((group) => group.visible), true)
-        .filter((hit) => hit.object.visible && !(hit.object instanceof THREE.Sprite));
+        .filter(({object}) => object.visible && object.parent?.visible && !(object instanceof THREE.Sprite));
       let object: THREE.Object3D | undefined = hits[0]?.object;
       let name: string | undefined;
       while (object && !name) {
@@ -303,7 +369,7 @@ export default function SolarSystemScene({ bodies, selected, focusVersion, onSel
       if (name) {
         onSelectRef.current(name);
         const node = bodyNodes.get(name);
-        if (node) director.focus(camera, controls, node.group.position, node.radius);
+        if (node) director.focus(camera, controls, node.group.position, node.radius, node.rings ? BODY_VISUAL_SCALE.saturnRingExtent : 1);
       }
     };
     renderer.domElement.addEventListener("pointerdown", beginPointer);
@@ -334,6 +400,14 @@ export default function SolarSystemScene({ bodies, selected, focusVersion, onSel
     const active = runtime.current;
     if (!active) return;
     const mapper = new VisualScaleMapper(bodies, settings);
+    active.selected = selected;
+    const sun = bodies.find((body) => body.name === "Sun");
+    const focus = bodies.find((body) => body.name === selected);
+    const direction = active.keyLight.position;
+    if (sun && focus) {
+      direction.set(sun.position_m[0] - focus.position_m[0], sun.position_m[2] - focus.position_m[2], sun.position_m[1] - focus.position_m[1]).normalize();
+    } else direction.set(0, 0, 0);
+    active.keyLight.intensity = direction.lengthSq() > 0 ? 3.8 : 0;
     active.mapper = mapper;
     const present = new Set(bodies.map((body) => body.name));
     for (const [name, node] of active.bodyNodes) {
@@ -356,9 +430,14 @@ export default function SolarSystemScene({ bodies, selected, focusVersion, onSel
           rings.rotation.x = Math.PI / 2.34; group.add(rings);
         }
         node = { group, detail, marker, label, radius: mapper.displayRadius(body), rings };
+        if (body.name === "Sun") {
+          node.photosphere = photosphere();
+          group.add(node.photosphere);
+        }
         active.bodyNodes.set(body.name, node); active.pickables.set(body.name, group); active.scene.add(group);
       }
       node.radius = mapper.displayRadius(body);
+      if (body.name !== selected) releaseCloseup(node);
       node.rings?.scale.setScalar(node.radius);
       const point = mapper.mapBody(body);
       node.group.visible = point !== null;
@@ -366,6 +445,7 @@ export default function SolarSystemScene({ bodies, selected, focusVersion, onSel
       node.label.visible = labelMode === "all" || (labelMode === "selected" && body.name === selected);
       // Selection is an outline, not an inflation of the body's apparent size.
       node.detail.scale.setScalar(node.radius);
+      node.photosphere?.scale.setScalar(node.radius);
       node.marker.scale.setScalar(node.radius);
     }
     const selectedNode = active.bodyNodes.get(selected);
@@ -379,7 +459,6 @@ export default function SolarSystemScene({ bodies, selected, focusVersion, onSel
       active.director.fit(active.camera, active.controls, [...active.bodyNodes.values()].filter((node) => node.group.visible).map((node) => node.group.position), mapper.displayExtent);
     }
 
-    const sun = bodies.find((body) => body.name === "Sun");
     const orbitBodies = showTrajectories && visualMode !== "focus" && sun ? bodies.filter((body) => body.name !== "Sun" && body.name !== "Moon") : [];
     const expectedOrbits = new Set(orbitBodies.map((body) => body.name));
     for (const [name, node] of active.orbitNodes) {
@@ -425,7 +504,7 @@ export default function SolarSystemScene({ bodies, selected, focusVersion, onSel
       else active.director.fit(active.camera, active.controls, [...active.bodyNodes.values()].filter((node) => node.group.visible).map((node) => node.group.position), active.mapper?.displayExtent ?? 32);
     } else if (changedSelection || requestedFocus || changedMode) {
       const node = active.bodyNodes.get(selected);
-      if (node?.group.visible) active.director.focus(active.camera, active.controls, node.group.position, node.radius);
+      if (node?.group.visible) active.director.focus(active.camera, active.controls, node.group.position, node.radius, node.rings ? BODY_VISUAL_SCALE.saturnRingExtent : 1);
     }
   }, [focusVersion, mapView, selected, visualMode]);
 
@@ -433,13 +512,15 @@ export default function SolarSystemScene({ bodies, selected, focusVersion, onSel
     const active = runtime.current;
     const node = active?.bodyNodes.get(selected);
     if (!active || !node?.group.visible) return;
-    active.director.focus(active.camera, active.controls, node.group.position, node.radius);
+    active.director.focus(active.camera, active.controls, node.group.position, node.radius, node.rings ? BODY_VISUAL_SCALE.saturnRingExtent : 1);
+    setCompact(true);
   }
   function zoomSelected(factor: number) {
     const active = runtime.current;
     if (active) active.director.zoom(active.camera, active.controls, factor);
   }
   function fitSystem() {
+    setCompact(false);
     const active = runtime.current;
     if (!active?.mapper) return;
     active.director.fit(active.camera, active.controls, [...active.bodyNodes.values()].filter((node) => node.group.visible).map((node) => node.group.position), active.mapper.displayExtent);
@@ -463,7 +544,8 @@ export default function SolarSystemScene({ bodies, selected, focusVersion, onSel
 
   return <div ref={mount} className="solar-system-scene" aria-label="Cena WebGL tridimensional do Sistema Solar. Arraste para girar, role para aproximar e clique em um corpo para selecioná-lo." role="application">
     <div className="scene-hud scene-hud-top"><span>VISTA ORBITAL · {modeLabel}</span><strong>{selected.toUpperCase()}</strong></div>
-    <div className="scene-hud scene-hud-actions" aria-label="Controles da visualização">
+    <div className={`scene-hud scene-hud-actions${compact ? " compact" : ""}`} aria-label="Controles da visualização">
+      <button type="button" aria-expanded={!compact} onClick={() => setCompact(value => !value)}>{compact ? "Mostrar controles" : "Recolher controles"}</button>
       <label>Escala<select aria-label="Modo de escala visual" value={visualMode} onChange={(event) => { setMapView(false); setVisualMode(event.target.value as VisualMode); }}><option value="real">Real proporcional</option><option value="visual">Visual legível</option><option value="focus">Foco no corpo</option></select></label>
       <label className={visualMode === "visual" ? "" : "control-muted"}>Compressão <output>{Math.round(compression * 100)}%</output><input aria-label="Compressão visual de distâncias" type="range" min="0" max="100" value={Math.round(compression * 100)} disabled={visualMode !== "visual"} onChange={(event) => setCompression(Number(event.target.value) / 100)} /></label>
       <div className="scene-control-row"><button type="button" onClick={fitSystem}>Enquadrar</button><button type="button" onClick={focusSelected}>Focar</button></div>

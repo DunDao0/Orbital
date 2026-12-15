@@ -1,13 +1,34 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { PerspectiveCamera, Vector3 } from "three";
+import { MeshBasicMaterial, PerspectiveCamera, Vector3 } from "three";
+import { TerrainTree, cubeDirection } from "../lib/graphics/terrain.ts";
 import { bindObserverControls } from "../app/components/atlas/observerControls.ts";
 import { AtlasCameraTransition } from "../app/components/atlas/cameraTransition.ts";
 import { CONSTELLATION_MEANINGS, constellationOrigin, projectCatalogueStars } from "../lib/atlas/constellationEducation.ts";
 import { constellationViewDirection, fitObserverSky, observerDirection, observerFieldOfView, observerLightNotice } from "../lib/atlas/constellations.ts";
 import { altAzToWorld, clipAltAzSegmentToHorizon, constellationSearchText, magnitudeToOpacity, magnitudeToPointSize } from "../lib/atlas/constellations.ts";
 import { DEFAULT_CONSTELLATION_SCENE, sceneHash, sceneStateFromHash, updateSceneLayer } from "../lib/atlas/scene/state.ts";
+
+test("terrain joins cube faces, bounds cached resources and leaves the shared material alive", () => {
+  for (const v of [-1, -.4, 0, .63, 1]) {
+    assert.deepEqual(cubeDirection(new Vector3(), 4, 1, v), cubeDirection(new Vector3(), 0, -1, v));
+  }
+  const surface = new MeshBasicMaterial();
+  let disposed = false;
+  surface.addEventListener("dispose", () => { disposed = true; });
+  const tree = new TerrainTree(surface, () => .0001, 24);
+  assert.equal(tree.update(new Vector3(0,0,4), 500), false);
+  for (let x = 0; x < 6; x += .45) {
+    assert.equal(tree.update(new Vector3(Math.sin(x),0,Math.cos(x)).multiplyScalar(1.07), 500), true);
+    assert.ok(tree.group.children.filter(mesh => mesh.visible).length <= 24);
+    assert.ok(tree.size > 0 && tree.size <= 48);
+  }
+  tree.dispose();
+  assert.equal(tree.size, 0);
+  assert.equal(disposed, false);
+  surface.dispose();
+});
 
 test("AltAz display adapters preserve the documented local observer convention", () => {
   assert.deepEqual(altAzToWorld({ altitude_deg: 90, azimuth_deg: 0 }, 2).map((value) => Math.round(value * 1e6) / 1e6), [0, 2, 0]);
@@ -123,7 +144,9 @@ test("observer keeps the eye at the origin and releases dedicated input listener
   assert.match(renderer, /runtime.controls.enabled = !observer/);
   assert.match(renderer, /if \(sceneRuntime.observerActive\) \{\s*camera.position.set\(0, 0, 0\);\s*camera.lookAt\(sceneRuntime.targetGoal\)/);
   assert.match(renderer, /releaseObserverControls\(\)/);
-  assert.match(renderer, /part.material.map\?\.dispose\(\)/);
+  assert.match(renderer, /disposeObject\(runtime.scientificSky\)/);
+  const layers = readFileSync(new URL("../lib/graphics/planetLayers.ts", import.meta.url), "utf8");
+  assert.match(layers, /part.material.map\?\.dispose\(\)/);
   const controls = readFileSync(new URL("../app/components/atlas/observerControls.ts", import.meta.url), "utf8");
   for (const event of ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture", "wheel", "keydown"]) {
     assert.ok(controls.includes(`addEventListener("${event}"`));
@@ -189,6 +212,40 @@ test("Atlas camera transition settles and no longer replaces manual framing", ()
   for (let frame = 0; frame < 60; frame += 1) transition.update(position, target, 1 / 60, false);
   assert.deepEqual(position, manualPosition);
   assert.deepEqual(target, manualTarget);
+});
+
+test("Atlas travels around the globe, never through it, even on antipodal returns", () => {
+  const transition = new AtlasCameraTransition();
+  const position = new Vector3(0, 0, -1.03);
+  const target = new Vector3(0, 0, -1);
+  transition.start(new Vector3(0, 0, 5.5), new Vector3());
+  for (let frame = 0; frame < 110; frame++) {
+    transition.update(position, target, 1 / 60, false);
+    assert.ok(position.length() >= 1.029);
+  }
+  assert.deepEqual(position.toArray(), [0, 0, 5.5]);
+});
+
+test("guided Earth flyover is independent of refresh rate, cancellable and finite", () => {
+  const sample = (hz: number) => {
+    const transition = new AtlasCameraTransition();
+    const position = new Vector3(0, .3, 5.5), target = new Vector3();
+    transition.fly();
+    for (let i = 0; i < hz * 10; i++) {
+      transition.update(position, target, 1 / hz, false);
+      assert.ok(position.length() > 1.02);
+    }
+    assert.ok(transition.flying && position.distanceTo(target) > .15);
+    const sampled = position.clone();
+    transition.cancel();
+    transition.update(position, target, 1, false);
+    assert.deepEqual(position, sampled);
+    transition.fly();
+    transition.update(position, target, 40, false);
+    assert.equal(transition.flying, false);
+    return sampled;
+  };
+  assert.ok(sample(30).distanceTo(sample(120)) < 1e-10);
 });
 
 test("Atlas manual cancellation retains camera and target even with reduced motion", () => {

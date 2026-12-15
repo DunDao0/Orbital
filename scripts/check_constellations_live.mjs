@@ -25,7 +25,7 @@ try {
   assert.equal(capabilities.capabilities.sky.available, true);
   report.health = health;
   report.capabilities = capabilities;
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch(process.env.ORBIS_EDGE ? { channel: "msedge", args: ["--enable-gpu","--use-angle=d3d11"] } : { headless: true });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   // Read-only WebGL draw probe in this isolated test context, never application
   // code. It inspects the actual POINTS buffer and matrices submitted to the GPU.
@@ -87,7 +87,10 @@ try {
     return result;
   }
   async function fields(utc, latitude = "-23.5505", longitude = "-46.6333", elevation = "760", magnitude = "5.5") {
-    await page.getByLabel("UTC", { exact: true }).fill(utc);
+    // Explicitly requested historical run when the predictive IERS window
+    // required for the 2026 planning year is unavailable. No automatic retry.
+    const date = process.env.ORBIS_SKY_YEAR === "2025" ? utc.replace(/^2026-/, "2025-") : utc;
+    await page.getByLabel("UTC", { exact: true }).fill(date);
     await page.getByLabel("Latitude (graus)", { exact: true }).fill(latitude);
     await page.getByLabel("Longitude (graus)", { exact: true }).fill(longitude);
     await page.getByLabel("Elevação (m)", { exact: true }).fill(elevation);
@@ -184,6 +187,17 @@ try {
       });
       assert.ok(maximumPositionError < 0.00001, `AltAz-to-buffer error: ${maximumPositionError}`);
       assert.equal(inFrame, visible.length, "Fit must frame every returned above-horizon star in these bounded fields");
+      if (stage === "graphics") {
+        const box = await view.boundingBox();
+        const target = visible.map((star,index) => {
+          const ndc = new Vector3().fromArray(pointSample.positions,index*3).applyMatrix4(viewMatrix).applyMatrix4(projection);
+          return {star, ndc};
+        }).sort((a,b) => a.ndc.lengthSq()-b.ndc.lengthSq())[0];
+        await page.mouse.click(box.x+box.width*(1+target.ndc.x)/2, box.y+box.height*(1-target.ndc.y)/2);
+        const readout = page.locator(".star-readout");
+        assert.ok((await readout.innerText()).includes(target.star.gaia_dr3_source_id));
+        await readout.click();
+      }
     }
     const tableRows = page.locator(".constellation-accessible tbody tr");
     assert.equal(await tableRows.count(), Math.min(result.stars.length, 120));

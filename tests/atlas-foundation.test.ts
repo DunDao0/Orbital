@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createRequire } from "node:module";
+import { surfaceHeight } from "../lib/graphics/earthMaps.ts";
+import { PLANET_VISUAL_PROFILES } from "../app/components/atlas/planetVisualProfiles.ts";
 import { advanceClock, clampClockUtc, intersectCoverage } from "../lib/atlas/clock.ts";
 import { applyFlyTo } from "../lib/atlas/camera.ts";
 import { sceneForSearchResult, searchOrbital } from "../lib/atlas/search.ts";
@@ -7,6 +10,46 @@ import { globeLayerDefinitions } from "../lib/atlas/layers.ts";
 import { atlasVisualTarget, restoreAtlasScene } from "../lib/atlas/planetaryScene.ts";
 import { ORBITAL_JOURNEYS, selectJourneyScene } from "../lib/atlas/journeys.ts";
 import { DEFAULT_ORBITAL_SCENE, earthRenderLayersFromScene, sceneHash, sceneStateFromHash, updateSceneLayer, validateSceneState } from "../lib/atlas/scene/state.ts";
+
+// Only the test runner needs to decode the local WebPs.
+type ImageSize = { width: number; height: number };
+const decodeWebp: (path: string) => {
+  metadata(): Promise<ImageSize>;
+  ensureAlpha(): { raw(): { toBuffer(options: { resolveWithObject: true }): Promise<{
+    data: Buffer; info: ImageSize & { channels: number };
+  }> } };
+} = createRequire(import.meta.url)("sharp");
+
+// Broad bounds: these are averaged visual grids, not point altimetry.
+const landmarks = {
+  mars: [[18.65, -133.8, 18000, 22000], [-42.4, 70.5, -8000, -5000]],
+  mercury: [[27.9, 57.2, -6000, -4000], [-8.6, 61.2, 3000, 5000]],
+  venus: [[65.2, 3.3, 9000, 12000], [0.5, -165.4, 7000, 10000]],
+};
+for (const [body, points] of Object.entries(landmarks)) {
+  test(body + ": global imagery, signed elevation and east longitude", async () => {
+    const survey = PLANET_VISUAL_PROFILES[body].surface.survey;
+    assert.ok(survey);
+    const radius = survey.radius;
+    const folder = "public/atlas/" + body + "/";
+    for (const size of [2048, 4096]) {
+      const meta = await decodeWebp(folder + "color-" + size + ".webp").metadata();
+      assert.deepEqual([meta.width, meta.height], [size, size/2]);
+    }
+    const { data, info } = await decodeWebp(folder + "relief.webp").ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    assert.deepEqual([info.width, info.height, info.channels], [2048,1024,4]);
+    const pixels = new Uint8ClampedArray(data.buffer, data.byteOffset, data.length);
+    function elevation(lat: number, lon: number) {
+      const a = lat*Math.PI/180, b = lon*Math.PI/180;
+      return radius * surfaceHeight(pixels, Math.cos(a)*Math.sin(b), Math.sin(a), Math.cos(a)*Math.cos(b), survey);
+    }
+    for (const [lat,lon,min,max] of points) {
+      const z = elevation(lat,lon);
+      assert.ok(z >= min && z <= max, body + ": " + z + " m");
+    }
+    for (const lat of [-90,-47,0,27,90]) assert.ok(Math.abs(elevation(lat,180) - elevation(lat,-180)) < .001);
+  });
+}
 
 test("scene state round-trips through a URL fragment without observer coordinates", () => {
   const next = updateSceneLayer({ ...DEFAULT_ORBITAL_SCENE, requestedUtc: "2026-08-07T12:00:00.000Z", panel: "layers" }, "earth-grid", { visible: true, opacity: 0.5 });

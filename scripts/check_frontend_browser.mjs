@@ -11,7 +11,7 @@ const baseUrl = process.env.ORBIS_PREVIEW_URL || "http://127.0.0.1:3000";
 if (!["127.0.0.1", "localhost"].includes(new URL(baseUrl).hostname)) throw new Error("Use a loopback preview only.");
 const output = resolve("outputs/frontend-regressions");
 await mkdir(output, { recursive: true });
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch(process.env.ORBIS_EDGE ? { channel: "msedge", args: ["--enable-gpu","--use-angle=d3d11"] } : { headless: true });
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
 const page = await context.newPage();
 page.setDefaultTimeout(60_000);
@@ -165,7 +165,7 @@ try {
     for (let step = 0; step < 4; step++) await opacity.press("PageUp");
     assert.equal(await opacity.inputValue(), "40");
     await page.getByRole("checkbox", { name: "Nuvens procedurais", exact: true }).check();
-    for (const quality of ["low", "medium", "high"]) {
+    for (const quality of ["low", "medium", "high", "ultra"]) {
       if (quality !== "low") await page.getByRole("button", { name: /^Qualidade:/ }).click();
       assert.equal((await page.getByRole("button", { name: /^Qualidade:/ }).innerText()).toLowerCase(), `qualidade: ${quality}`);
       await (await canvas()).scrollIntoViewIfNeeded();

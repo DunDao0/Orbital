@@ -1,11 +1,30 @@
 "use client";
 
-import { ellipsoidTerrainProvider } from "@/lib/atlas/terrain";
 import type { OrbitalSceneStateV1 } from "@/lib/atlas/scene/contracts";
+import { PLANET_VISUAL_PROFILES } from "./planetVisualProfiles";
 
 type Props = { scene: OrbitalSceneStateV1; onSceneChange: (scene: OrbitalSceneStateV1) => void };
 
 export default function AtlasTerrainPanel({ scene, onSceneChange }: Props) {
   const surface = scene.camera.mode === "surface";
-  return <section className="atlas-tool-panel" aria-labelledby="terrain-title"><div><p className="eyebrow">SUPERFÍCIE E TERRENO</p><h2 id="terrain-title">Transição para o elipsoide terrestre</h2><p>Sem um dataset de elevação aprovado, o modo de superfície usa apenas o elipsoide de referência e não inventa montanhas ou perfis.</p></div><div className="atlas-tool-grid"><article className="atlas-tool-card"><h3>Modo de câmera</h3><div className="atlas-next-actions"><button type="button" className={surface ? "quiet" : ""} onClick={() => onSceneChange({ ...scene, camera: { ...scene.camera, mode: "surface", distance: 1.62 }, panel: "terrain" })}>Entrar na superfície</button><button type="button" className={!surface ? "quiet" : ""} onClick={() => onSceneChange({ ...scene, camera: { ...scene.camera, mode: "orbit", distance: 5.5 }, panel: "overview" })}>Voltar à órbita</button></div><p aria-live="polite">Modo atual: {surface ? "superfície" : "órbita"}. A câmera é limitada ao exterior do elipsoide no único renderer existente.</p></article><article className="atlas-tool-card"><h3>Provider de terreno</h3><dl><div><dt>Provider</dt><dd>{ellipsoidTerrainProvider.id}</dd></div><div><dt>Atribuição</dt><dd>{ellipsoidTerrainProvider.getAttribution()}</dd></div><div><dt>Cobertura</dt><dd>{ellipsoidTerrainProvider.getCoverage().description}</dd></div><div><dt>LOD, tile e perfil de elevação</dt><dd>indisponíveis sem fonte de elevação</dd></div></dl></article><article className="atlas-tool-card"><h3>Orçamento e descarte</h3><p>O contrato oferece cache LRU e descarte; o fallback não baixa tiles. A malha de superfície é lisa, com raio relativo ao elipsoide, para que o visual não se passe por elevação medida.</p><p className="atlas-next-muted">A grade e o marcador são camadas de referência separadas, controladas no painel de camadas.</p></article></div></section>;
+  const earth = scene.target.type === "body" && scene.target.id === "earth";
+  const { survey, cloudMap } = (scene.target.type === "body" && PLANET_VISUAL_PROFILES[scene.target.id]?.surface) || {};
+  return <section className="atlas-tool-panel" aria-labelledby="terrain-title">
+    <div><p className="eyebrow">SUPERFÍCIE E TERRENO</p><h2 id="terrain-title">Da órbita à aproximação</h2>
+      <p>{survey ? "Na aproximação, escolha uma região no mapa para vê-la com luz simulada lateral." : earth ? "O relevo global é histórico e simplificado. A imagem não representa condições atuais." : "A câmera visita o terreno ilustrativo ou o topo das nuvens, conforme o corpo."}</p>
+    </div>
+    <div className="atlas-tool-grid">
+      <article className="atlas-tool-card"><h3>Modo de câmera</h3>
+        <div className="atlas-next-actions">
+          <button type="button" className={surface ? "quiet" : ""} onClick={() => onSceneChange({ ...scene, camera: { ...scene.camera, mode: "surface", distance: 1.62 }, panel: "terrain" })}>Entrar na superfície</button>
+          <button type="button" className={!surface ? "quiet" : ""} onClick={() => onSceneChange({ ...scene, camera: { ...scene.camera, mode: "orbit", distance: 5.5 }, panel: "overview" })}>Voltar à órbita</button>
+        </div><p aria-live="polite">Modo atual: {surface ? "aproximação" : "órbita"}.</p>
+      </article>
+      <article className="atlas-tool-card"><h3>Origem do terreno</h3>
+        <p>{cloudMap ? cloudMap + ". Mosaico histórico com animação ilustrativa, sem terreno sólido." : survey ? survey.label + ". " + survey.description : earth ? "NOAA ETOPO5 · grade histórica reamostrada. Costa Natural Earth e cor NASA Blue Marble (agosto de 2004). Se os mapas falharem, o visor indica o modo procedural." : "Modelo procedural com parâmetros próprios do corpo, sem medição topográfica."}</p>
+        <a href="/atlas/CREDITS.md">Fontes e limitações</a>
+      </article>
+      <article className="atlas-tool-card"><h3>Limites de uso</h3><p>O relevo serve para exploração visual. Não substitui a elevação do observador, nem participa dos cálculos do céu.</p></article>
+    </div>
+  </section>;
 }

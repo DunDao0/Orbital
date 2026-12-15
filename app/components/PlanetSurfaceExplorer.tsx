@@ -3,11 +3,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { createAtlasPlanetMaterials, type AtlasPlanetMaterials } from "./atlas/planetMaterials";
+import type { AtlasPlanetMaterials } from "./atlas/planetMaterials";
+import { buildGlobe, disposeObject } from "@/lib/graphics/planetLayers";
+import { TerrainTree } from "@/lib/graphics/terrain";
 import { ATLAS_QUALITY_PROFILES, PLANET_VISUAL_PROFILES, proceduralSurfaceHeight, resolveAtlasQuality, type AtlasQuality, type AtlasQualityProfile, type PlanetVisualProfile, type ResolvedAtlasQuality } from "./atlas/planetVisualProfiles";
 import { altAzToWorld, clipAltAzSegmentToHorizon, fitObserverSky, observerDirection, observerFieldOfView, observerLightNotice, magnitudeToOpacity, magnitudeToPointSize } from "@/lib/atlas/constellations";
 import { bindObserverControls } from "./atlas/observerControls";
 import { AtlasCameraTransition } from "./atlas/cameraTransition";
+import type { MapState } from "@/lib/graphics/earthMaps";
 import { addObserverBackdrop } from "./atlas/observerBackdrop";
 import observerStyles from "./atlas/observerView.module.css";
 import type { ConstellationSkyResponse } from "@/lib/science/contracts";
@@ -50,11 +53,8 @@ const PLANETS: Planet[] = [
 ];
 
 const RENDER_REFERENCES: Record<string, { label: string; sourceUrl: string; description: string }> = {
-  mercury: { label: "MESSENGER · crateras, escarpas e regolito", sourceUrl: "https://science.nasa.gov/photojournal/full-global-mercury-mosaic/", description: "O gerador enfatiza crateras de impacto, bordas elevadas e sombras duras, conforme os mosaicos da MESSENGER." },
-  venus: { label: "Magellan · planícies vulcânicas e radar", sourceUrl: "https://science.nasa.gov/image-detail/venus-2/", description: "O modelo combina planícies basálticas, domos e neblina densa; a estrutura é guiada por características observadas no radar Magellan." },
   earth: { label: "NASA Earth Observatory · oceano, terreno e nuvens", sourceUrl: "https://science.nasa.gov/resource/blue-marble/", description: "O ambiente mistura oceano, costa, relevo e uma atmosfera azul úmida, sem usar uma imagem de fundo." },
-  mars: { label: "Curiosity Mastcam · poeira, mesas e dunas", sourceUrl: "https://science.nasa.gov/photojournal/rovers-panorama-taken-amid-murray-buttes-on-mars/", description: "O gerador reproduz areia oxidada, dunas baixas, mesas erodidas e a névoa de poeira observadas por rovers." },
-  jupiter: { label: "Voyager 2 · faixas e Grande Mancha Vermelha", sourceUrl: "https://science.nasa.gov/photojournal/jupiter/", description: "A camada de nuvens é um campo procedural de faixas, jatos e vórtices; não há uma superfície sólida representada." },
+  jupiter: { label: "Cassini · nuvens de Júpiter", sourceUrl: "https://www.jpl.nasa.gov/images/pia07782-cassinis-best-maps-of-jupiter-cylindrical-map/", description: "Mosaico da Cassini de dezembro de 2000, em cor aproximada. A camada de nuvens animada é ilustrativa, sem relevo sólido ou previsão do tempo." },
   saturn: { label: "Hubble/Cassini · faixas pálidas e névoa", sourceUrl: "https://science.nasa.gov/image-detail/hubble-saturn-visible-light/", description: "A renderização privilegia as bandas de baixo contraste, a névoa dourada e a sombra anelar, sem simular solo." },
   uranus: { label: "Voyager 2 · névoa azul-esverdeada", sourceUrl: "https://science.nasa.gov/photojournal/uranus/", description: "O aspecto quase uniforme e a calota polar são reproduzidos com nuvens muito suaves e névoa de metano." },
   neptune: { label: "Voyager 2 · nuvens altas e tempestades", sourceUrl: "https://science.nasa.gov/asset/webb/neptune-voyager-2/", description: "O topo atmosférico usa faixas azul-escuras, nuvens claras rápidas e um vórtice escuro, sem uma falsa superfície." },
@@ -116,7 +116,11 @@ type SceneRuntime = {
   observerActive: boolean;
   layers: THREE.Group | null;
   materialSet: AtlasPlanetMaterials | null;
-  surfacePatch: THREE.Mesh | null;
+  terrain?: TerrainTree;
+  globe?: THREE.Mesh;
+  clearance: number;
+  radiusKm: number;
+  releaseMaps?: () => void;
   sun: THREE.DirectionalLight;
   cameraGoal: THREE.Vector3;
   cameraTransition: AtlasCameraTransition;
@@ -134,26 +138,26 @@ const ORBIT_TARGET = new THREE.Vector3(0, 0, 0);
 const CLOSE_TARGET = new THREE.Vector3(0, 0, 1.0);
 const OBSERVER_CAMERA = new THREE.Vector3(0, 0, 0);
 const OBSERVER_TARGET = new THREE.Vector3(0, 0, 1);
-const QUALITY_ORDER: AtlasQuality[] = ["auto", "low", "medium", "high"];
-
-function deterministicRandom(index: number, salt: number): number {
-  return (Math.sin(index * 127.1 + salt * 311.7) + 1) * 0.5;
-}
+const QUALITY_ORDER: AtlasQuality[] = ["auto", "low", "medium", "high", "ultra"];
 
 function starfield() {
   const positions = new Float32Array(1800 * 3);
+  // Independent seeded samples avoid the diagonal streaks of a correlated sequence.
+  let seed = 271828;
+  const random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
   for (let index = 0; index < 1800; index += 1) {
-    const radius = 32 + deterministicRandom(index, 1) * 60;
-    const theta = deterministicRandom(index, 2) * Math.PI * 2;
-    const z = deterministicRandom(index, 3) * 2 - 1;
+    const radius = 32 + random() * 60;
+    const theta = random() * Math.PI * 2;
+    const z = random() * 2 - 1;
     const around = Math.sqrt(1 - z * z);
-    positions[index * 3] = radius * around * Math.cos(theta);
-    positions[index * 3 + 1] = radius * z;
-    positions[index * 3 + 2] = radius * around * Math.sin(theta);
+    positions.set([radius * around * Math.cos(theta), radius * z, radius * around * Math.sin(theta)], index * 3);
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  return new THREE.Points(geometry, new THREE.PointsMaterial({ color: "#dce8ff", size: 0.045, transparent: true, opacity: 0.82 }));
+  return new THREE.Points(geometry, new THREE.PointsMaterial({ color: "#dce8ff", size: 1.1, sizeAttenuation: false, transparent: true, opacity: .52, fog: false }));
 }
 
 function createPlanetGeometry(profile: PlanetVisualProfile, quality: AtlasQualityProfile, useEllipsoidFallback = false): THREE.SphereGeometry {
@@ -171,34 +175,6 @@ function createPlanetGeometry(profile: PlanetVisualProfile, quality: AtlasQualit
   return geometry;
 }
 
-function createSurfacePatch(profile: PlanetVisualProfile, quality: AtlasQualityProfile, useEllipsoidFallback = false): THREE.BufferGeometry {
-  const size = 1.08;
-  const geometry = new THREE.PlaneGeometry(size, size, quality.surfacePatchSegments, quality.surfacePatchSegments);
-  const positions = geometry.attributes.position;
-  const point = new THREE.Vector3();
-  for (let index = 0; index < positions.count; index += 1) {
-    point.set(positions.getX(index), positions.getY(index), 1).normalize();
-    const height = useEllipsoidFallback ? 0 : proceduralSurfaceHeight(point.x, point.y, point.z, profile.surface);
-    positions.setXYZ(index, point.x * (1 + height + 0.0015), point.y * (1 + height + 0.0015), point.z * (1 + height + 0.0015));
-  }
-  positions.needsUpdate = true;
-  geometry.computeVertexNormals();
-  return geometry;
-}
-
-function addRings(group: THREE.Group) {
-  const geometry = new THREE.RingGeometry(1.45, 2.5, 128, 2);
-  const colors = new Float32Array(geometry.attributes.position.count * 3);
-  const color = new THREE.Color("#e8d4a0");
-  for (let index = 0; index < geometry.attributes.position.count; index += 1) {
-    const brightness = 0.35 + deterministicRandom(index, 8) * 0.65;
-    colors.set([color.r * brightness, color.g * brightness, color.b * brightness], index * 3);
-  }
-  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-  const rings = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.7, depthWrite: false }));
-  rings.rotation.x = Math.PI * 0.48;
-  group.add(rings);
-}
 
 function addEarthReferenceLayers(group: THREE.Group) {
   const points: number[] = [];
@@ -276,7 +252,7 @@ function addObserverReference(group: THREE.Group, layers: ConstellationSkyLayers
 
 function addScientificStars(group: THREE.Group, sky: ConstellationSkyResponse, layers: ConstellationSkyLayers, pixelRatio: number) {
   if (layers.stars === false) return;
-  const visible = sky.stars.filter((star) => star.above_horizon);
+  const visible = sky.stars.filter((star) => star.above_horizon && star.altitude_deg >= 0);
   if (!visible.length) return;
   const positions = new Float32Array(visible.length * 3);
   const colors = new Float32Array(visible.length * 3);
@@ -287,7 +263,8 @@ function addScientificStars(group: THREE.Group, sky: ConstellationSkyResponse, l
     positions.set(altAzToWorld(star, 14.1), index * 3);
     colors.set([color.r, color.g, color.b], index * 3);
     sizes[index] = magnitudeToPointSize(star.g_mag) * pixelRatio * 1.3;
-    opacities[index] = Math.max(.65, magnitudeToOpacity(star.g_mag));
+    const haze = Math.exp(-star.altitude_deg / 8);
+    opacities[index] = Math.max(.65, magnitudeToOpacity(star.g_mag)) * (1 - .25*haze);
   });
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
@@ -304,6 +281,7 @@ function addScientificStars(group: THREE.Group, sky: ConstellationSkyResponse, l
   });
   const points = new THREE.Points(geometry, material);
   points.name = "sky-gaia-stars";
+  points.userData.catalogue = visible;
   group.add(points);
 }
 
@@ -328,7 +306,7 @@ function buildScientificSky(sky: ConstellationSkyResponse, layers: Constellation
   // AltAz's east/north convention is left-handed; a camera with +Y up needs
   // this display reflection for east to appear on the right when facing north.
   group.scale.x = -1;
-  addObserverBackdrop(group, sky.sun.altitude_deg, layers.cardinalDirections !== false);
+  addObserverBackdrop(group, sky.sun, layers.cardinalDirections !== false);
   addObserverReference(group, layers);
   addScientificStars(group, sky, layers, pixelRatio);
   addScientificBoundaries(group, sky, layers);
@@ -349,6 +327,7 @@ function applyScientificSkyLayers(group: THREE.Group | null, layers: Constellati
 function applyEarthVisualLayers(runtime: SceneRuntime, layers: EarthVisualLayers | undefined) {
   const sceneLayers = runtime.layers;
   if (!sceneLayers || !layers) return;
+  runtime.materialSet?.setCloudOpacity(layers.clouds ? layers.cloudsOpacity ?? 1 : 0);
   const atmosphere = sceneLayers.getObjectByName("earth-atmosphere");
   const grid = sceneLayers.getObjectByName("earth-latitude-longitude-grid");
   const marker = sceneLayers.getObjectByName("earth-observer-marker");
@@ -379,39 +358,25 @@ function applyEarthVisualLayers(runtime: SceneRuntime, layers: EarthVisualLayers
       const longitude = THREE.MathUtils.degToRad(layers.observer.longitudeDeg);
       const radius = 1.055;
       marker.position.set(
-        radius * Math.cos(latitude) * Math.cos(longitude),
-        radius * Math.sin(latitude),
         radius * Math.cos(latitude) * Math.sin(longitude),
+        radius * Math.sin(latitude),
+        radius * Math.cos(latitude) * Math.cos(longitude),
       );
     }
   }
 }
 
-function disposeObject(object: THREE.Object3D) {
-  const geometries = new Set<THREE.BufferGeometry>();
-  const materials = new Set<THREE.Material>();
-  object.traverse((part) => {
-    if (part instanceof THREE.Sprite && part.name === "observer-cardinal-label") {
-      part.material.map?.dispose();
-      materials.add(part.material);
-    }
-    if (part instanceof THREE.Mesh || part instanceof THREE.Line || part instanceof THREE.Points) {
-      geometries.add(part.geometry);
-      const partMaterials = Array.isArray(part.material) ? part.material : [part.material];
-      partMaterials.forEach((material) => materials.add(material));
-    }
-  });
-  geometries.forEach((geometry) => geometry.dispose());
-  materials.forEach((material) => material.dispose());
-}
-
 function clearPlanetLayers(runtime: SceneRuntime) {
+  runtime.terrain?.dispose();
+  runtime.terrain = undefined;
+  runtime.globe = undefined;
+  runtime.releaseMaps?.();
+  runtime.releaseMaps = undefined;
   if (!runtime.layers) return;
   runtime.root.remove(runtime.layers);
   disposeObject(runtime.layers);
   runtime.layers = null;
   runtime.materialSet = null;
-  runtime.surfacePatch = null;
 }
 
 function clearScientificSky(runtime: SceneRuntime) {
@@ -430,65 +395,47 @@ function configureCameraGoal(runtime: SceneRuntime, view: AtlasSceneView) {
   const close = view === "surface";
   runtime.cameraGoal.copy(observer ? OBSERVER_CAMERA : close ? CLOSE_CAMERA : ORBIT_CAMERA);
   runtime.targetGoal.copy(observer ? OBSERVER_TARGET : close ? CLOSE_TARGET : ORBIT_TARGET);
+  if (close && runtime.camera.position.lengthSq() > .01) {
+    runtime.targetGoal.copy(runtime.camera.position).normalize();
+    runtime.cameraGoal.copy(runtime.targetGoal).multiplyScalar(1.62);
+  }
   if (observer) runtime.cameraTransition.cancel();
   else runtime.cameraTransition.start(runtime.cameraGoal, runtime.targetGoal);
-  runtime.controls.minDistance = observer ? 0.1 : close ? 0.16 : 1.45;
-  runtime.controls.maxDistance = observer ? 25 : close ? 4.5 : 10;
+  runtime.controls.minDistance = observer ? 0.1 : close ? .008 : 1.035;
+  runtime.controls.maxDistance = observer ? 25 : 10;
   runtime.controls.enableRotate = true;
   runtime.controls.enableZoom = true;
-  runtime.minimumCameraRadius = observer ? 0 : close ? 1.001 : 1.15;
+  runtime.minimumCameraRadius = observer ? 0 : close ? 1.005 : 1.035;
   runtime.root.visible = !observer;
   runtime.backgroundStars.visible = !observer;
-  if (runtime.surfacePatch) runtime.surfacePatch.visible = close && !observer;
 }
 
-function buildPlanetLayers(runtime: SceneRuntime, planet: Planet, profile: PlanetVisualProfile, quality: AtlasQualityProfile, view: AtlasSceneView, includeEarthReferenceLayers: boolean) {
+function buildPlanetLayers(runtime: SceneRuntime, planet: Planet, profile: PlanetVisualProfile, quality: AtlasQualityProfile, view: AtlasSceneView, includeEarthReferenceLayers: boolean, report: (state: MapState) => void) {
   clearPlanetLayers(runtime);
-  const layers = new THREE.Group();
-  const materials = createAtlasPlanetMaterials(profile, quality);
   const usesEllipsoidFallback = planet.id === "earth";
-  const globe = new THREE.Mesh(createPlanetGeometry(profile, quality, usesEllipsoidFallback), materials.surface);
-  layers.add(globe);
-
-  if (materials.ocean && profile.ocean) {
-    const ocean = new THREE.Mesh(new THREE.SphereGeometry(profile.ocean.radius, quality.sphereWidthSegments, quality.sphereHeightSegments), materials.ocean);
-    ocean.renderOrder = 1;
-    layers.add(ocean);
+  const model = buildGlobe(profile, quality, createPlanetGeometry(profile, quality, usesEllipsoidFallback), {
+    maps: view !== "observer", report(state) {
+      if (state === "ready") runtime.terrain?.invalidate();
+      report(state);
+    },
+  });
+  const { layers, materials, release, globe } = model;
+  runtime.globe = globe;
+  runtime.radiusKm = (profile.surface.survey?.radius ?? 6_371_000) / 1000;
+  runtime.releaseMaps = release;
+  runtime.clearance = usesEllipsoidFallback ? 1.0025 : 1.003 + profile.surface.displacement;
+  if (planet.hasSurface && quality.terrainBudget) {
+    runtime.terrain = new TerrainTree(materials.surface, (x,y,z) => {
+      return model.heightAt(x,y,z) ?? (usesEllipsoidFallback ? 0 : proceduralSurfaceHeight(x,y,z,profile.surface));
+    }, quality.terrainBudget);
+    layers.add(runtime.terrain.group);
   }
 
-  const cloudRadius = profile.clouds?.radius;
-  if (cloudRadius && materials.clouds.length > 0) {
-    const cloudGeometry = new THREE.SphereGeometry(cloudRadius, quality.sphereWidthSegments, quality.sphereHeightSegments);
-    materials.clouds.forEach((material, index) => {
-      const clouds = new THREE.Mesh(cloudGeometry, material);
-      if (planet.id === "earth") clouds.name = `earth-cloud-${index}`;
-      clouds.renderOrder = 2 + index;
-      layers.add(clouds);
-    });
-  }
-
-  if (materials.atmosphere && profile.atmosphere) {
-    const atmosphere = new THREE.Mesh(new THREE.SphereGeometry(profile.atmosphere.atmosphereRadius, quality.sphereWidthSegments, quality.sphereHeightSegments), materials.atmosphere);
-    if (planet.id === "earth") atmosphere.name = "earth-atmosphere";
-    atmosphere.renderOrder = 8;
-    layers.add(atmosphere);
-  }
-
-  let surfacePatch: THREE.Mesh | null = null;
-  if (planet.hasSurface && quality.surfacePatchSegments > 120) {
-    surfacePatch = new THREE.Mesh(createSurfacePatch(profile, quality, usesEllipsoidFallback), materials.surface);
-    surfacePatch.visible = view === "surface";
-    surfacePatch.renderOrder = 5;
-    layers.add(surfacePatch);
-  }
-
-  if (planet.rings) addRings(layers);
   if (planet.id === "earth" && includeEarthReferenceLayers) addEarthReferenceLayers(layers);
-  runtime.root.rotation.set(0, 0, profile.axialTilt ?? 0);
+  runtime.root.rotation.set(profile.axialPitch ?? 0, 0, profile.axialTilt ?? 0);
   runtime.root.add(layers);
   runtime.layers = layers;
   runtime.materialSet = materials;
-  runtime.surfacePatch = surfacePatch;
 }
 
 export default function PlanetSurfaceExplorer({ initialPlanetId = "mars", onPlanetChange, lockPlanet = false, hideDetails = false, earthVisualLayers, requestedView, onViewChange, comparisonMode = "none", constellationSky, constellationSkyLayers = DEFAULT_CONSTELLATION_SKY_LAYERS }: PlanetSurfaceExplorerProps) {
@@ -502,13 +449,34 @@ export default function PlanetSurfaceExplorer({ initialPlanetId = "mars", onPlan
   const [quality, setQuality] = useState<AtlasQuality>("auto");
   const [autoQuality, setAutoQuality] = useState<ResolvedAtlasQuality>("medium");
   const [renderStats, setRenderStats] = useState<RenderStats | null>(null);
+  const [mapState, setMapState] = useState<MapState>("loading");
+  const [flying, setFlying] = useState(false);
+  const [screenError, setScreenError] = useState(false);
+  const [lost, setLost] = useState(false);
+  const [exposure, setExposure] = useState(1.02);
+  const [picked, setPicked] = useState<ConstellationSkyResponse["stars"][number]>();
+  const positionReadout = useRef<HTMLElement>(null);
+  const locationDot = useRef<HTMLElement>(null);
+  const automatic = useRef(true);
+  const flightRequested = useRef(false);
   const selected = useMemo(() => PLANETS.find((planet) => planet.id === selectedId)!, [selectedId]);
   const resolvedQuality = quality === "auto" ? autoQuality : quality;
   const qualityProfile = ATLAS_QUALITY_PROFILES[resolvedQuality];
   const visualProfile = PLANET_VISUAL_PROFILES[selected.id];
+  const survey = visualProfile.surface.survey;
+  const mappedBody = selected.id === "earth" || Boolean(survey);
+  const cloudMap = visualProfile.surface.cloudMap;
+  const mapLabel = survey?.label ?? cloudMap;
+  const reference = survey ?? RENDER_REFERENCES[selected.id];
+  const regions: [string, number, number][] = survey?.regions ?? [
+    ["Andes", -18, -69], ["Amazônia", -4, -61], ["Himalaia", 28, 85], ["Saara", 25, 9], ["Groenlândia", 70, -42],
+  ];
   const hasEarthReferenceLayers = earthVisualLayers !== undefined;
 
   useEffect(() => { viewRef.current = view; }, [view]);
+  useEffect(() => {
+    if (runtime.current) runtime.current.renderer.toneMappingExposure = exposure;
+  }, [exposure]);
   useEffect(() => {
     const requested = new URLSearchParams(window.location.search).get("planet");
     if (!requested || !PLANETS.some((planet) => planet.id === requested)) return;
@@ -523,7 +491,8 @@ export default function PlanetSurfaceExplorer({ initialPlanetId = "mars", onPlan
   }, [initialPlanetId, selectedId]);
 
   useEffect(() => {
-    if (quality !== "auto") return;
+    automatic.current = quality === "auto";
+    if (!automatic.current) return;
     const frame = window.requestAnimationFrame(() => setAutoQuality(resolveAtlasQuality("auto")));
     return () => window.cancelAnimationFrame(frame);
   }, [quality]);
@@ -542,7 +511,7 @@ export default function PlanetSurfaceExplorer({ initialPlanetId = "mars", onPlan
     const scene = new THREE.Scene();
     scene.background = new THREE.Color("#020302");
     scene.fog = new THREE.FogExp2("#020302", 0.018);
-    const camera = new THREE.PerspectiveCamera(42, 1, 0.01, 200);
+    const camera = new THREE.PerspectiveCamera(42, 1, 0.0005, 200);
     camera.position.copy(ORBIT_CAMERA);
     const comparisonCamera = new THREE.PerspectiveCamera(42, 1, 0.01, 200);
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
@@ -551,7 +520,7 @@ export default function PlanetSurfaceExplorer({ initialPlanetId = "mars", onPlan
     renderer.toneMappingExposure = 1.02;
     renderer.domElement.className = "atlas-webgl";
     renderer.domElement.tabIndex = 0;
-    renderer.domElement.setAttribute("aria-label", "Visor 3D. No céu local: arraste ou use as setas para mirar, mais e menos para zoom.");
+    renderer.domElement.setAttribute("aria-label", "Visor 3D. Arraste ou use as setas para mirar, mais e menos para zoom.");
     host.appendChild(renderer.domElement);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -597,7 +566,8 @@ export default function PlanetSurfaceExplorer({ initialPlanetId = "mars", onPlan
       observerActive: false,
       layers: null,
       materialSet: null,
-      surfacePatch: null,
+      clearance: 1.005,
+      radiusKm: 6371,
       sun,
       cameraGoal: ORBIT_CAMERA.clone(),
       cameraTransition: new AtlasCameraTransition(),
@@ -611,10 +581,35 @@ export default function PlanetSurfaceExplorer({ initialPlanetId = "mars", onPlan
     runtime.current = sceneRuntime;
     const interruptCameraTransition = () => sceneRuntime.cameraTransition.cancel();
     controls.addEventListener("start", interruptCameraTransition);
+    const keyboardOffset = new THREE.Vector3();
+    const keyboardAngles = new THREE.Spherical();
+    const keyboard = (event: KeyboardEvent) => {
+      if (sceneRuntime.observerActive || event.ctrlKey || event.metaKey || event.altKey) return;
+      const key = event.key;
+      if (!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","+","=","-"].includes(key)) return;
+      event.preventDefault();
+      interruptCameraTransition();
+      flightRequested.current = false;
+      setFlying(false);
+      keyboardAngles.setFromVector3(keyboardOffset.subVectors(camera.position,controls.target));
+      const step = Math.min(.10, Math.max(.008, keyboardAngles.radius*.09));
+      if (key === "ArrowLeft") keyboardAngles.theta -= step;
+      if (key === "ArrowRight") keyboardAngles.theta += step;
+      if (key === "ArrowUp") keyboardAngles.phi -= step;
+      if (key === "ArrowDown") keyboardAngles.phi += step;
+      if (key === "+" || key === "=") keyboardAngles.radius *= .83;
+      if (key === "-") keyboardAngles.radius /= .83;
+      camera.position.copy(controls.target).add(keyboardOffset.setFromSpherical(keyboardAngles.makeSafe()));
+      controls.update();
+    };
+    renderer.domElement.addEventListener("keydown", keyboard);
     const releaseObserverControls = bindObserverControls(renderer.domElement, camera, sceneRuntime.targetGoal, () => sceneRuntime.observerActive);
     let animationFrame = 0;
     let resizeFrame = 0;
     let disposed = false;
+    let contextLost = false;
+    let slow = 0, fast = 0;
+    let readoutTime = 0;
     let lastStatsUpdate = 0;
     let sampledFrameTime = 0;
     let sampledFrames = 0;
@@ -628,27 +623,67 @@ export default function PlanetSurfaceExplorer({ initialPlanetId = "mars", onPlan
     controls.enableDamping = !reduceMotion;
     const exposeDebugStats = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
     const scheduleRender = () => {
-      if (!disposed && !document.hidden && animationFrame === 0) animationFrame = window.requestAnimationFrame(render);
+      if (!disposed && !contextLost && !document.hidden && animationFrame === 0) animationFrame = window.requestAnimationFrame(render);
     };
     const render = () => {
       animationFrame = 0;
       const now = performance.now();
       const frameMs = now - sceneRuntime.lastFrameTime;
-      const delta = Math.min(frameMs / 1000, 0.1);
+      const delta = Math.min(frameMs / 1000, 0.25);
       sceneRuntime.lastFrameTime = now;
       sceneRuntime.elapsedSeconds += reduceMotion ? 0 : delta;
       const elapsed = sceneRuntime.elapsedSeconds;
       sampledFrameTime += frameMs;
       sampledFrames += 1;
+      if (automatic.current && !sceneRuntime.observerActive && frameMs > 0) {
+        // Independent hysteresis for resolution. Leave materials and camera intact.
+        slow = frameMs > 38 ? slow + 1 : 0;
+        fast = frameMs < 19 ? fast + 1 : 0;
+        if (slow >= 24 || fast >= 240) {
+          const cap = Math.min(devicePixelRatio, ATLAS_QUALITY_PROFILES[resolveAtlasQuality("auto")].pixelRatioCap);
+          const ratio = renderer.getPixelRatio();
+          const next = Math.min(cap, Math.max(.65, ratio + (slow ? -.2 : .1)));
+          if (ratio !== next) renderer.setPixelRatio(next);
+          slow = fast = 0;
+        }
+      }
       if (sceneRuntime.observerActive) {
         camera.position.set(0, 0, 0);
         camera.lookAt(sceneRuntime.targetGoal);
       } else {
+        if (flightRequested.current && viewRef.current === "surface") {
+          sceneRuntime.cameraTransition.fly();
+          flightRequested.current = false;
+        }
+        const wasFlying = sceneRuntime.cameraTransition.flying;
         sceneRuntime.cameraTransition.update(camera.position, controls.target, delta, reduceMotion);
+        if (wasFlying && !sceneRuntime.cameraTransition.flying) setFlying(false);
         controls.dampingFactor = 1 - Math.pow(1 - 0.055, delta * 60);
         controls.update();
       }
-      if (camera.position.length() < sceneRuntime.minimumCameraRadius) camera.position.setLength(sceneRuntime.minimumCameraRadius);
+      const clearance = sceneRuntime.observerActive ? 0 : Math.max(sceneRuntime.clearance, sceneRuntime.minimumCameraRadius);
+      if (camera.position.length() < clearance) {
+        camera.position.setLength(clearance);
+        camera.lookAt(controls.target);
+      }
+      if (!sceneRuntime.observerActive) {
+        camera.rotateZ(sceneRuntime.cameraTransition.roll);
+        if (sceneRuntime.terrain && sceneRuntime.globe) {
+          const focalPixels = renderedHeight * .5 * camera.projectionMatrix.elements[5];
+          sceneRuntime.globe.visible = !sceneRuntime.terrain.update(camera.position, focalPixels);
+        }
+      }
+      if (!sceneRuntime.observerActive && positionReadout.current && now - readoutTime >= 250) {
+        readoutTime = now;
+        const p = camera.position;
+        const lat = THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(p.y / p.length(), -1, 1)));
+        const lon = THREE.MathUtils.radToDeg(Math.atan2(p.x, p.z));
+        positionReadout.current.textContent = `≈ ${Math.round((p.length()-1)*sceneRuntime.radiusKm).toLocaleString("pt-BR")} km · ${lat.toFixed(1)}° · ${lon.toFixed(1)}°`;
+        if (locationDot.current) {
+          locationDot.current.style.left = (50 + lon/3.6) + "%";
+          locationDot.current.style.top = (50 - lat/1.8) + "%";
+        }
+      }
       sceneRuntime.sunDirection.copy(sun.position).normalize();
       sceneRuntime.materialSet?.update(elapsed, camera.position, sceneRuntime.sunDirection);
       const comparison = comparisonModeRef.current;
@@ -665,9 +700,10 @@ export default function PlanetSurfaceExplorer({ initialPlanetId = "mars", onPlan
         renderer.setScissor(0, 0, viewportWidth, viewportHeight);
         renderer.render(scene, camera);
 
-        root.scale.setScalar(comparison === "visual-scale" ? 1.28 : 1);
+        root.scale.setScalar(comparison === "visual-scale" ? Math.min(1.28, camera.position.length()/Math.max(1,clearance)) : 1);
         comparisonCamera.position.copy(camera.position).multiplyScalar(comparison === "real-size" ? 1.22 : 1);
         comparisonCamera.lookAt(controls.target);
+        comparisonCamera.rotateZ(sceneRuntime.cameraTransition.roll);
         comparisonCamera.aspect = viewportWidth / viewportHeight;
         comparisonCamera.updateProjectionMatrix();
         renderer.setViewport(viewportWidth, 0, renderedWidth - viewportWidth, viewportHeight);
@@ -691,6 +727,20 @@ export default function PlanetSurfaceExplorer({ initialPlanetId = "mars", onPlan
       }
       scheduleRender();
     };
+    const lose = (event: Event) => {
+      event.preventDefault();
+      contextLost = true;
+      window.cancelAnimationFrame(animationFrame);
+      animationFrame = 0;
+      setLost(true);
+    };
+    const restore = () => {
+      contextLost = false;
+      setLost(false);
+      onVisibilityChange();
+    };
+    renderer.domElement.addEventListener("webglcontextlost", lose);
+    renderer.domElement.addEventListener("webglcontextrestored", restore);
     const onVisibilityChange = () => {
       if (document.hidden) {
         window.cancelAnimationFrame(animationFrame);
@@ -716,8 +766,11 @@ export default function PlanetSurfaceExplorer({ initialPlanetId = "mars", onPlan
       document.removeEventListener("visibilitychange", onVisibilityChange);
       motionQuery.removeEventListener("change", onMotionPreferenceChange);
       observer.disconnect();
+      renderer.domElement.removeEventListener("webglcontextlost", lose);
+      renderer.domElement.removeEventListener("webglcontextrestored", restore);
       releaseObserverControls();
       controls.removeEventListener("start", interruptCameraTransition);
+      renderer.domElement.removeEventListener("keydown", keyboard);
       clearPlanetLayers(sceneRuntime);
       clearScientificSky(sceneRuntime);
       stars.geometry.dispose();
@@ -725,7 +778,7 @@ export default function PlanetSurfaceExplorer({ initialPlanetId = "mars", onPlan
       controls.dispose();
       renderer.renderLists.dispose();
       renderer.dispose();
-      host.replaceChildren();
+      renderer.domElement.remove();
       runtime.current = null;
     };
   }, []);
@@ -735,13 +788,25 @@ export default function PlanetSurfaceExplorer({ initialPlanetId = "mars", onPlan
     if (!current) return;
     current.renderer.setPixelRatio(Math.min(window.devicePixelRatio, qualityProfile.pixelRatioCap));
     current.resize(true);
-    buildPlanetLayers(current, selected, visualProfile, qualityProfile, viewRef.current, hasEarthReferenceLayers);
+    buildPlanetLayers(current, selected, visualProfile, qualityProfile, viewRef.current, hasEarthReferenceLayers, setMapState);
     applyEarthVisualLayers(current, earthVisualLayersRef.current);
   }, [qualityProfile, selected, visualProfile, hasEarthReferenceLayers]);
 
   useEffect(() => {
-    if (runtime.current) configureCameraGoal(runtime.current, view);
+    if (!runtime.current) return;
+    runtime.current.sun.position.set(-4, 3, 5);
+    configureCameraGoal(runtime.current, view);
   }, [view, selectedId]);
+
+  useEffect(() => {
+    const controls = runtime.current?.controls;
+    function stop() {
+      flightRequested.current = false;
+      setFlying(false);
+    }
+    controls?.addEventListener("start", stop);
+    return () => { controls?.removeEventListener("start", stop); };
+  }, []);
 
   useEffect(() => {
     earthVisualLayersRef.current = earthVisualLayers;
@@ -755,6 +820,30 @@ export default function PlanetSurfaceExplorer({ initialPlanetId = "mars", onPlan
     if (constellationSky) {
       current.scientificSky = buildScientificSky(constellationSky, DEFAULT_CONSTELLATION_SKY_LAYERS, current.renderer.getPixelRatio());
       current.scene.add(current.scientificSky);
+      const canvas = current.renderer.domElement;
+      const stars = current.scientificSky.getObjectByName("sky-gaia-stars");
+      const start = new THREE.Vector2();
+      const down = (e: PointerEvent) => start.set(e.clientX,e.clientY);
+      const pick = (e: PointerEvent) => {
+        if (!(stars instanceof THREE.Points) || !stars.visible || Math.hypot(start.x-e.clientX,start.y-e.clientY) > 5) return;
+        const box = canvas.getBoundingClientRect();
+        const point = new THREE.Vector3();
+        let min = 13, index = -1;
+        const vertices = stars.geometry.attributes.position;
+        for (let i = 0; i < vertices.count; i++) {
+          point.fromBufferAttribute(vertices,i).applyMatrix4(stars.matrixWorld).project(current.camera);
+          if (Math.abs(point.z) > 1) continue;
+          const distance = Math.hypot((1+point.x)*box.width/2+box.left-e.clientX, (1-point.y)*box.height/2+box.top-e.clientY);
+          if (distance < min) { min = distance; index = i; }
+        }
+        setPicked(stars.userData.catalogue[index]);
+      };
+      canvas.addEventListener("pointerdown", down);
+      canvas.addEventListener("pointerup", pick);
+      return () => {
+        canvas.removeEventListener("pointerdown", down);
+        canvas.removeEventListener("pointerup", pick);
+      };
     }
   }, [constellationSky, qualityProfile]);
 
@@ -791,18 +880,82 @@ export default function PlanetSurfaceExplorer({ initialPlanetId = "mars", onPlan
     setQuality((current) => QUALITY_ORDER[(QUALITY_ORDER.indexOf(current) + 1) % QUALITY_ORDER.length]);
   }
 
+  function visit(latitude: number, longitude: number) {
+    const scene = runtime.current;
+    if (!scene || view !== "surface" || !mappedBody) return;
+    // Raking light for exploration only. The orbital simulator uses its own ephemeris.
+    if (survey) scene.sun.position.setFromSphericalCoords(Math.sqrt(50),
+      THREE.MathUtils.degToRad(90 - latitude * .65), THREE.MathUtils.degToRad(longitude - 58));
+    flightRequested.current = false;
+    setFlying(false);
+    const normal = scene.targetGoal.setFromSphericalCoords(1, THREE.MathUtils.degToRad(90-latitude), THREE.MathUtils.degToRad(longitude));
+    scene.cameraTransition.start(scene.cameraGoal.copy(normal).multiplyScalar(survey ? 1.28 : 1.14), normal);
+  }
+
+  function setCameraMode(mode: "surface" | "orbital", fly = false) {
+    flightRequested.current = fly;
+    setFlying(fly);
+    if (view === mode && runtime.current) configureCameraGoal(runtime.current, mode);
+    setView(mode);
+    onViewChange?.(mode);
+  }
+
   return <section className={`atlas-explorer ${constellationSky ? observerStyles.observer : ""}`}>
-    {!lockPlanet && <nav className="planet-picker" aria-label="Escolha um planeta">{PLANETS.map((planet) => <button key={planet.id} className={planet.id === selected.id ? "planet-chip selected" : "planet-chip"} onClick={() => { setSelectedId(planet.id); setView("orbital"); onPlanetChange?.(planet.id); }}><i style={{ background: planet.color }} />{planet.name}</button>)}</nav>}
+    {!lockPlanet && <nav className="planet-picker" aria-label="Escolha um planeta">{PLANETS.map((planet) => <button key={planet.id} className={planet.id === selected.id ? "planet-chip selected" : "planet-chip"} onClick={() => { setFlying(false); flightRequested.current = false; setSelectedId(planet.id); setView("orbital"); onPlanetChange?.(planet.id); }}><i style={{ background: planet.color }} />{planet.name}</button>)}</nav>}
     <div className="atlas-stage" ref={mount}>
-      <div className="atlas-overlay atlas-status"><span>SELECIONADO</span><strong>{constellationSky ? `${constellationSky.constellation.name.toUpperCase()} · ${constellationSky.constellation.iau_abbreviation}` : selected.name.toUpperCase()}</strong><small>{constellationSky ? "céu local AltAz · dados Gaia/IAU" : `${selected.kind} · qualidade ${quality === "auto" ? `auto/${resolvedQuality}` : resolvedQuality}`}</small>{renderStats && <small className="atlas-debug-stats">{renderStats.calls} calls · {renderStats.triangles.toLocaleString("pt-BR")} tri · {renderStats.textures} tex · {renderStats.frameMs.toFixed(1)} ms</small>}</div>
-      <div className="atlas-overlay atlas-actions">{constellationSky ? <><button type="button" onClick={() => observerAction("fit")}>Enquadrar estrelas</button><button type="button" onClick={() => observerAction("horizon")}>Ver horizonte</button><button type="button" aria-label="Aproximar céu" onClick={() => observerAction("in")}>Zoom +</button><button type="button" aria-label="Afastar céu" onClick={() => observerAction("out")}>Zoom −</button></> : <><button type="button" className={view === "orbital" ? "active" : ""} aria-pressed={view === "orbital"} onClick={() => { setView("orbital"); onViewChange?.("orbital"); }}>Órbita</button><button type="button" className={view === "surface" ? "active" : ""} aria-pressed={view === "surface"} onClick={() => { setView("surface"); onViewChange?.("surface"); }}>{selected.hasSurface ? "Aproximar solo" : "Topo das nuvens"}</button><button type="button" onClick={nextQuality}>Qualidade: {quality}</button>{selected.id === "earth" && !lockPlanet && <a href="/atlas/earth">Janela da Terra</a>}</>}</div>
+      {view === "surface" && mappedBody && mapState === "ready" && !constellationSky && (
+        <div className="atlas-overlay region-locator">
+          <button type="button" aria-label={survey ? "Mapa: selecionar região de " + selected.name : "Mapa da Terra: selecionar região visual"}
+            style={{ backgroundImage: "url(/atlas/" + selected.id + "/color-2048.webp)" }} onClick={(event) => {
+            if (!event.detail) { visit(regions[0][1], regions[0][2]); return; }
+            const box = event.currentTarget.getBoundingClientRect();
+            visit(THREE.MathUtils.clamp(90 - 180*(event.clientY-box.top)/box.height,-89,89), 360*(event.clientX-box.left)/box.width-180);
+          }}><i ref={locationDot} /></button>
+          <select aria-label={survey ? "Explorar região de " + selected.name : "Explorar região da Terra"} value="" onChange={event => {
+            const [lat,lon] = event.target.value.split(",").map(Number);
+            visit(lat,lon);
+          }}>
+            <option disabled value="">Ir para região…</option>
+            {regions.map(([name, lat, lon]) => <option key={name} value={lat + "," + lon}>{name}</option>)}
+          </select>
+        </div>
+      )}
+      {lost && <div className="atlas-overlay context-warning" role="alert">WebGL interrompido. Aguardando restauração…</div>}
+      {picked && constellationSky?.stars.includes(picked) && constellationSkyLayers.stars !== false &&
+        <button className="atlas-overlay star-readout" onClick={() => setPicked(undefined)}>
+          Gaia DR3 · {picked.gaia_dr3_source_id} ×<br/>G {picked.g_mag.toFixed(2)} · Alt {picked.altitude_deg.toFixed(2)}° · Az {picked.azimuth_deg.toFixed(2)}°
+        </button>}
+      <div className="atlas-overlay atlas-status"><span>SELECIONADO</span><strong>{constellationSky ? `${constellationSky.constellation.name.toUpperCase()} · ${constellationSky.constellation.iau_abbreviation}` : selected.name.toUpperCase()}</strong><small>{constellationSky ? "céu local AltAz · dados Gaia/IAU" : `${selected.kind} · qualidade ${quality === "auto" ? `auto/${resolvedQuality}` : resolvedQuality}`}</small>{!constellationSky && (mappedBody || cloudMap) && <small role="status">{mapState === "ready" ? mapLabel ?? "NASA · 08/2004 / Natural Earth / NOAA" : mapState === "loading" ? "Carregando mapas…" : "Mapas indisponíveis · modelo procedural"}</small>}{!constellationSky && (mappedBody ? <small ref={positionReadout} title="Distância ao raio de referência · latitude · longitude leste" /> : cloudMap ? <small>Topo de nuvens · sem solo</small> : <small>Modelo ilustrativo</small>)}{renderStats && <small className="atlas-debug-stats">{renderStats.calls} calls · {renderStats.triangles.toLocaleString("pt-BR")} tri · {renderStats.textures} tex · {renderStats.frameMs.toFixed(1)} ms</small>}</div>
+      <div className={constellationSky ? "atlas-overlay atlas-actions" : "atlas-overlay atlas-actions globe-actions"}>{constellationSky ? <><button type="button" onClick={() => observerAction("fit")}>Enquadrar estrelas</button><button type="button" onClick={() => observerAction("horizon")}>Ver horizonte</button><button type="button" aria-label="Aproximar céu" onClick={() => observerAction("in")}>Zoom +</button><button type="button" aria-label="Afastar céu" onClick={() => observerAction("out")}>Zoom −</button></> : <>
+        <button type="button" className={view === "orbital" ? "active" : ""} aria-pressed={view === "orbital"} onClick={() => setCameraMode("orbital")}>Órbita</button>
+        <button type="button" className={view === "surface" && !flying ? "active" : ""} aria-pressed={view === "surface" && !flying} onClick={() => setCameraMode("surface")}>{selected.hasSurface ? "Aproximar solo" : "Topo das nuvens"}</button>
+        {selected.id === "earth" && <button type="button" aria-pressed={flying} onClick={() => {
+          if (flying) {
+            flightRequested.current = false;
+            runtime.current?.cameraTransition.cancel();
+            setFlying(false);
+          } else setCameraMode("surface", true);
+        }}>{flying ? "Parar sobrevoo" : "Sobrevoar"}</button>}
+        <button type="button" onClick={nextQuality}>Qualidade: {quality}</button>
+        <label className="atlas-exposure">Exposição
+          <input type="range" min=".5" max="1.6" step=".02" value={exposure}
+            onChange={event => setExposure(Number(event.target.value))} />
+        </label>
+        <button type="button" onClick={() => {
+          const action = document.fullscreenElement ? document.exitFullscreen() : mount.current?.requestFullscreen?.();
+          action?.catch(() => setScreenError(true));
+          if (!action) setScreenError(true);
+        }}>Tela cheia</button>
+        {screenError && <span role="status">Tela cheia indisponível</span>}
+        {selected.id === "earth" && !lockPlanet && <a href="/atlas/earth">Janela da Terra</a>}
+      </>}</div>
       {constellationSky && <div className={observerStyles.skyNotice} role="status">{constellationSky.stars.filter((star) => star.above_horizon).length} estrelas acima do horizonte · {constellationSky.stars.length} no recorte{!constellationSky.stars.some((star) => star.above_horizon) && <strong>Esta seleção não tem estrelas acima do horizonte neste horário. Explore o mapa de catálogo ou altere o UTC.</strong>}{observerLightNotice(constellationSky.twilight) && <strong>{observerLightNotice(constellationSky.twilight)}</strong>}</div>}
       {comparisonMode !== "none" && <div className="atlas-overlay atlas-comparison-status">COMPARAÇÃO · {comparisonMode === "real-size" ? "referência relativa" : "ampliação visual"} · dois viewports, um renderer</div>}
-      {view === "surface" && RENDER_REFERENCES[selected.id] && <a className="atlas-overlay mission-credit" href={RENDER_REFERENCES[selected.id].sourceUrl} target="_blank" rel="noreferrer"><span>REFERÊNCIA CIENTÍFICA</span><strong>{RENDER_REFERENCES[selected.id].label}</strong><small>geometria e materiais gerados localmente ↗</small></a>}
+      {view === "surface" && reference && <a className="atlas-overlay mission-credit" href={reference.sourceUrl} target="_blank" rel="noreferrer"><span>REFERÊNCIA CIENTÍFICA</span><strong>{reference.label}</strong><small>{(mappedBody || cloudMap) && mapState === "ready" ? mapLabel ? "mapa de missão · luz simulada" : "Blue Marble · relevo ETOPO5" : "geometria e materiais gerados localmente"} ↗</small></a>}
       <div className="atlas-overlay atlas-instructions">{constellationSky ? "arraste ou use setas para mirar · roda/pinça ou +/− para zoom · contraste didático, não fotométrico" : view === "orbital" ? "arraste para orbitar · role para aproximar" : "transição contínua · role para variar a altitude"}</div>
     </div>
     {!hideDetails && <div className="atlas-data">
-      <article className="surface-brief"><p className="eyebrow">AMBIENTE</p><h2>{selected.surfaceTitle}</h2><p>{selected.surfaceCopy}</p><div className="surface-tag">{selected.hasSurface ? "MATERIAL PBR PROCEDURAL MULTIESCALA" : "TOPO DE NUVENS PROCEDURAL PBR"}</div>{RENDER_REFERENCES[selected.id] && <aside className="mission-note"><strong>Referência usada na renderização</strong><p>{RENDER_REFERENCES[selected.id].description}</p><a href={RENDER_REFERENCES[selected.id].sourceUrl} target="_blank" rel="noreferrer">{RENDER_REFERENCES[selected.id].label} · fonte científica ↗</a></aside>}{selected.classification && <aside className="classification-note"><strong>Por que Plutão é um planeta anão</strong><p>{selected.classification}</p></aside>}</article>
+      <article className="surface-brief"><p className="eyebrow">AMBIENTE</p><h2>{selected.surfaceTitle}</h2><p>{selected.surfaceCopy}</p><div className="surface-tag">{(mappedBody || cloudMap) && mapState === "ready" ? mapLabel ?? "BLUE MARBLE · AGOSTO DE 2004 / ETOPO5 · NOAA" : selected.hasSurface ? "MATERIAL PBR PROCEDURAL MULTIESCALA" : "TOPO DE NUVENS PROCEDURAL PBR"}</div>{reference && <aside className="mission-note"><strong>Referência usada na renderização</strong><p>{reference.description}</p><a href={reference.sourceUrl} target="_blank" rel="noreferrer">{reference.label} · fonte científica ↗</a></aside>}{selected.classification && <aside className="classification-note"><strong>Por que Plutão é um planeta anão</strong><p>{selected.classification}</p></aside>}</article>
       <dl className="planet-metrics"><div><dt>Raio médio</dt><dd>{selected.radiusKm}</dd></div><div><dt>Gravidade</dt><dd>{selected.gravity}</dd></div><div><dt>Pressão</dt><dd>{selected.pressure}</dd></div><div><dt>Temperatura</dt><dd>{selected.temperature}</dd></div><div><dt>Atmosfera</dt><dd>{selected.atmosphere}</dd></div><div><dt>Rotação</dt><dd>{selected.rotation}</dd></div><div><dt>Distância do Sol</dt><dd>{selected.sunDistance}</dd></div><div><dt>Condições</dt><dd>{selected.conditions}</dd></div><div><dt>Adversidades</dt><dd>{selected.hazards.join(" · ")}</dd></div><div><dt>Fonte</dt><dd><a href={selected.sourceUrl} target="_blank" rel="noreferrer">{selected.source} ↗</a></dd></div></dl>
     </div>}
   </section>;
