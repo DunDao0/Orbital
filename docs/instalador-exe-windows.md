@@ -2,14 +2,14 @@
 
 ## Para instalar
 
-1. Baixe **[Orbital-0.1.2-Setup-x64.exe](https://github.com/DunDao0/Orbital/releases/download/v0.1.2/Orbital-0.1.2-Setup-x64.exe)**.
+1. Baixe **[Orbital-0.1.3-Setup-x64.exe](https://github.com/DunDao0/Orbital/releases/download/v0.1.3/Orbital-0.1.3-Setup-x64.exe)**.
 2. Abra o arquivo, mantenha a pasta sugerida e clique em **Instalar**. Não é necessário extrair um ZIP.
 3. Deixe **Abrir o Orbital após a instalação** marcado para iniciar a preparação. Acompanhe os downloads na janela que abre e mantenha a internet conectada.
-4. Depois da preparação, o navegador abre o Orbital. Nas próximas vezes, use o atalho da área de trabalho ou **Iniciar → Orbital 0.1.2 → Abrir Orbital**.
+4. Depois da preparação, o navegador abre o Orbital. Nas próximas vezes, use o atalho da área de trabalho ou **Iniciar → Orbital 0.1.3 → Abrir Orbital**.
 
 Requisitos: Windows 10/11 x64, computador Intel ou AMD, navegador com WebGL, internet na primeira abertura e pelo menos 4 GB livres como margem inicial. Não é necessário instalar Node.js, Python, Git ou Docker manualmente. O assistente e os componentes usam apenas o perfil do usuário; não solicitam privilégios de administrador nem alteram o PATH global.
 
-A pasta padrão é `%LOCALAPPDATA%\Programs\Orbital\0.1.2`. O assistente aceita outra pasta local vazia. Uma pasta com arquivos é recusada para preservar seu conteúdo. Se esta mesma versão já estiver registrada, abra-a pelo atalho ou desinstale antes de instalar novamente; escolha outra pasta vazia se houver dados preservados.
+A pasta padrão é `%LOCALAPPDATA%\Programs\Orbital\0.1.3`. O assistente aceita outra pasta local vazia. Uma pasta com arquivos é recusada para preservar seu conteúdo. Se esta mesma versão já estiver registrada, abra-a pelo atalho ou desinstale antes de instalar novamente; escolha outra pasta vazia se houver dados preservados.
 
 O instalador ainda não possui assinatura digital. O Windows pode mostrar editor desconhecido ou um aviso de reputação. Verifique a origem em `DunDao0/Orbital`; em máquinas gerenciadas, consulte o responsável quando houver bloqueio.
 
@@ -27,7 +27,7 @@ A versão 0.1.2 corrige uma falha de reabertura no Windows: uma leitura simultâ
 
 - **Parar:** use o atalho **Parar Orbital**. Fechar o navegador não encerra os serviços.
 - **Atualizar:** pare a versão anterior e instale a nova release. As versões usam pastas e atalhos distintos; só execute uma instância de cada vez, pois as portas são fixas. Não mova ambientes `.orbis` entre pastas.
-- **Desinstalar:** use **Configurações → Aplicativos → Orbital 0.1.2 → Desinstalar**, ou o atalho **Desinstalar Orbital**. A remoção pede confirmação e tenta parar apenas a instância daquela pasta.
+- **Desinstalar:** use **Configurações → Aplicativos → Orbital 0.1.3 → Desinstalar**, ou o atalho **Desinstalar Orbital**. A remoção pede confirmação e tenta parar apenas a instância daquela pasta.
 
 A desinstalação remove os arquivos originais que ainda correspondem ao manifesto, os atalhos reconhecidos e o registro dessa versão. **Arquivos modificados, arquivos pessoais, downloads, dependências e dados gerados são preservados.** A pasta restante é informada ao final; remover o aplicativo não libera automaticamente o espaço desses arquivos. Não há exclusão recursiva da pasta de instalação. Manifesto alterado, caminho com junção/link ou falha na parada impedem a remoção.
 
@@ -36,13 +36,13 @@ A desinstalação remove os arquivos originais que ainda correspondem ao manifes
 Execute no Windows, na raiz do projeto:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\windows\Build-Installer.ps1 -OutputDirectory C:\Orbital-build\0.1.2
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\windows\Build-Installer.ps1 -OutputDirectory C:\Orbital-build\0.1.3
 ```
 
 Escolha uma pasta de saída que ainda não exista. O script usa o compilador do .NET Framework de 64 bits já disponível nesta estação, em `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`. Se não estiver disponível, o build para com uma mensagem; não instala ferramentas automaticamente. Os arquivos de saída são:
 
-- `Orbital-0.1.2-Setup-x64.exe`: assistente em português, com manifesto `asInvoker`.
-- `Orbital-0.1.2-Windows-x64.zip`: distribuição alternativa com o mesmo conteúdo.
+- `Orbital-0.1.3-Setup-x64.exe`: assistente em português, com manifesto `asInvoker`.
+- `Orbital-0.1.3-Windows-x64.zip`: distribuição alternativa com o mesmo conteúdo.
 - `SHA256SUMS.txt`: hashes dos dois downloads.
 - `PackageInfo.cs`: metadados usados na compilação, não necessário ao usuário final.
 

@@ -2,7 +2,7 @@
 
 ## Instalar e abrir no Windows
 
-**[Baixar instalador Orbital 0.1.2 para Windows x64 (.exe)](https://github.com/DunDao0/Orbital/releases/download/v0.1.2/Orbital-0.1.2-Setup-x64.exe)** · [Ver versões disponíveis](https://github.com/DunDao0/Orbital/releases)
+**[Baixar instalador Orbital 0.1.3 para Windows x64 (.exe)](https://github.com/DunDao0/Orbital/releases/download/v0.1.3/Orbital-0.1.3-Setup-x64.exe)** · [Ver versões disponíveis](https://github.com/DunDao0/Orbital/releases)
 
 Esta é uma versão preliminar, em desenvolvimento. O instalador inclui o código do Orbital; a primeira abertura precisa de internet para baixar os componentes adicionais.
 
@@ -13,7 +13,7 @@ Esta é uma versão preliminar, em desenvolvimento. O instalador inclui o códig
 - **Windows 10 ou 11 de 64 bits, em um computador com processador Intel ou AMD.** O instalador atual não atende Windows ARM, macOS ou Linux.
 - **Um navegador de internet com suporte a gráficos 3D (WebGL).** É nele que você vai visualizar o Orbital. Você pode usar o navegador que já tem, desde que ele ofereça esse suporte.
 - **Conexão com a internet durante a primeira instalação.** O instalador precisa baixar programas e dados adicionais; mantenha a conexão até a preparação terminar.
-- **Uma pasta sua e vazia para instalar o projeto.** O assistente já sugere `%LOCALAPPDATA%\Programs\Orbital\0.1.2`, dentro do seu perfil do Windows. Você pode manter essa escolha.
+- **Uma pasta sua e vazia para instalar o projeto.** O assistente já sugere `%LOCALAPPDATA%\Programs\Orbital\0.1.3`, dentro do seu perfil do Windows. Você pode manter essa escolha.
 - Pelo menos **4 GB livres como margem inicial** para downloads, dependências e temporários; esse valor não é um consumo máximo garantido.
 
 ### Preciso instalar Python, Node.js, Git ou Docker antes?
@@ -32,10 +32,10 @@ O Orbital usa os endereços locais nas portas `3000` e `8000`. Você não precis
 
 ### Primeira instalação, passo a passo
 
-1. Clique em **[Baixar instalador Orbital](https://github.com/DunDao0/Orbital/releases/download/v0.1.2/Orbital-0.1.2-Setup-x64.exe)**. Não é necessário criar uma conta no GitHub.
-2. Abra a pasta **Downloads** e dê dois cliques em **`Orbital-0.1.2-Setup-x64.exe`**.
+1. Clique em **[Baixar instalador Orbital](https://github.com/DunDao0/Orbital/releases/download/v0.1.3/Orbital-0.1.3-Setup-x64.exe)**. Não é necessário criar uma conta no GitHub.
+2. Abra a pasta **Downloads** e dê dois cliques em **`Orbital-0.1.3-Setup-x64.exe`**.
 3. No assistente, mantenha a pasta sugerida ou escolha uma pasta vazia. Deixe marcada a opção de criar um atalho na área de trabalho, se desejar.
-4. Clique em **Instalar**. Com **Abrir o Orbital após a instalação** marcado, a preparação começa automaticamente. Se desmarcar essa opção, abra depois pelo menu **Iniciar → Orbital 0.1.2 → Abrir Orbital**.
+4. Clique em **Instalar**. Com **Abrir o Orbital após a instalação** marcado, a preparação começa automaticamente. Se desmarcar essa opção, abra depois pelo menu **Iniciar → Orbital 0.1.3 → Abrir Orbital**.
 5. Uma janela de mensagens mostra o progresso dos downloads. Mantenha a internet conectada e aguarde as quatro etapas; não feche a janela durante a preparação. A primeira abertura pode levar vários minutos. Não é preciso instalar Python, Node.js, Git ou Docker separadamente.
 6. Quando aparecer **`Pronto: http://127.0.0.1:3000`**, o navegador será aberto. Se ele não abrir automaticamente, acesse [Orbital local](http://127.0.0.1:3000).
 7. Entre no **Atlas** e abra a [Terra](http://127.0.0.1:3000/atlas/earth) para conferir a interface. Observe os avisos científicos: o site pode abrir mesmo quando uma operação específica estiver indisponível por cobertura de dados.
@@ -44,7 +44,7 @@ O endereço `127.0.0.1` aponta para o próprio computador. Esse procedimento ini
 
 O `.exe` ainda não possui assinatura digital; o Windows pode mostrar **editor desconhecido** ou um aviso de reputação. Confira se o arquivo veio da release oficial de `DunDao0/Orbital`. Em computadores gerenciados, consulte o responsável se a execução for bloqueada.
 
-**Alternativa em ZIP:** [baixe o pacote 0.1.2](https://github.com/DunDao0/Orbital/releases/download/v0.1.2/Orbital-0.1.2-Windows-x64.zip), escolha **Extrair Tudo** e abra **`Instalar-e-Abrir.cmd`** na pasta extraída. A opção **Code → Download ZIP** também continua disponível para obter a branch `main`, que pode conter alterações posteriores à release. `SHA256SUMS.txt` permite conferir a integridade dos downloads; não precisa ser executado.
+**Alternativa em ZIP:** [baixe o pacote 0.1.3](https://github.com/DunDao0/Orbital/releases/download/v0.1.3/Orbital-0.1.3-Windows-x64.zip), escolha **Extrair Tudo** e abra **`Instalar-e-Abrir.cmd`** na pasta extraída. A opção **Code → Download ZIP** também continua disponível para obter a branch `main`, que pode conter alterações posteriores à release. `SHA256SUMS.txt` permite conferir a integridade dos downloads; não precisa ser executado.
 
 ### O que acontece durante a preparação
 
@@ -66,7 +66,7 @@ Depois das verificações, um supervisor inicia a interface na porta `3000` e a 
 | Abrir novamente | Use o atalho **Abrir Orbital** no menu Iniciar ou o atalho da área de trabalho. Na versão ZIP, execute **`Instalar-e-Abrir.cmd`**. A preparação existente é reutilizada. |
 | Encerrar | Use **Parar Orbital** no menu Iniciar ou **`Parar-Orbital.cmd`** na pasta instalada. Fechar apenas a aba do navegador não encerra a interface e a API. |
 | Usar uma versão nova do projeto | Pare a instância atual e baixe o instalador da versão desejada em [Releases](https://github.com/DunDao0/Orbital/releases). Cada versão usa uma pasta própria. Não copie `.orbis` de uma instalação anterior nem mova a pasta enquanto estiver em execução. |
-| Desinstalar | Abra **Configurações → Aplicativos**, encontre **Orbital 0.1.2** e escolha **Desinstalar**, ou use **Desinstalar Orbital** no menu Iniciar. Downloads, dados, logs e arquivos modificados são preservados na pasta, informada ao final. |
+| Desinstalar | Abra **Configurações → Aplicativos**, encontre **Orbital 0.1.3** e escolha **Desinstalar**, ou use **Desinstalar Orbital** no menu Iniciar. Downloads, dados, logs e arquivos modificados são preservados na pasta, informada ao final. |
 
 O comando de parada solicita o encerramento dos processos pertencentes àquela instância. Ele não encerra programas de terceiros para liberar portas. O launcher também não faz `git pull`: abrir novamente a mesma pasta não baixa automaticamente alterações do código.
 
